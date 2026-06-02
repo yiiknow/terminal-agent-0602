@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>终端智能体</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1a1a2e;
+    color: #e0e0e0;
+    font-family: -apple-system, "Microsoft YaHei", sans-serif;
+    min-height: 100vh;
+    display: flex; justify-content: center; align-items: center;
+    overflow: hidden; user-select: none;
+  }
+  #app { text-align: center; position: relative; animation: fadeIn 0.6s ease-out; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: translateY(0); } }
+  header { margin-bottom: 40px; }
+  .title { font-size: 32px; font-weight: 700; letter-spacing: 4px; margin-bottom: 8px; }
+  .subtitle { font-size: 14px; color: #888; }
+  .character-stage { display: flex; justify-content: center; align-items: flex-end; gap: 48px; }
+  .char-card { cursor: pointer; text-align: center; animation: float 3s ease-in-out infinite; }
+  .char-card:nth-child(1) { animation-delay: 0s; }
+  .char-card:nth-child(2) { animation-delay: 0.4s; }
+  .char-card:nth-child(3) { animation-delay: 0.8s; }
+  .char-card:hover { filter: drop-shadow(0 0 14px rgba(255,255,255,0.25)); }
+  .char-card canvas { display: block; margin: 0 auto; width: 120px; height: 160px; image-rendering: pixelated; }
+  .char-name { margin-top: 12px; font-size: 15px; font-weight: 600; }
+  .dialog {
+    position: absolute; background: rgba(20,20,40,0.92); backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.18); border-radius: 14px; padding: 16px 24px;
+    min-width: 220px; max-width: 280px; opacity: 0; transition: opacity 0.25s ease-out, transform 0.25s ease-out;
+    pointer-events: none; text-align: center;
+  }
+  .dialog.show { opacity: 1; pointer-events: auto; }
+  .dialog.hidden { display: none; }
+  #dialog-text { font-size: 15px; line-height: 1.7; color: #f0f0f0; }
+  .dialog-arrow {
+    position: absolute; bottom: -7px; left: 50%; transform: translateX(-50%);
+    width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent;
+    border-top: 7px solid rgba(20,20,40,0.92);
+  }
+  .floor-line { margin-top: 40px; height: 2px; width: 260px; margin-left: auto; margin-right: auto;
+    background: linear-gradient(90deg, transparent, #00ff8844, transparent); }
+  .hint { margin-top: 16px; font-size: 12px; color: #555; letter-spacing: 2px; }
+  .launch-btn {
+    display: block; margin: 12px auto 0; padding: 8px 22px;
+    border: 1px solid rgba(255,255,255,0.2); border-radius: 8px;
+    background: rgba(255,255,255,0.06); color: #e0e0e0;
+    font-size: 14px; cursor: pointer; font-family: inherit;
+    transition: background 0.2s, border-color 0.2s;
+  }
+  .launch-btn:hover { background: rgba(255,255,255,0.14); border-color: rgba(255,255,255,0.35); }
+  .launch-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  @keyframes float { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-6px)} }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1 class="title">今天找谁？</h1>
+    <p class="subtitle">选一个终端智能体开始工作</p>
+  </header>
+
+  <main class="character-stage">
+    <div class="char-card" data-role="patent">
+      <canvas id="c0"></canvas>
+      <div class="char-name">专利撰写</div>
+    </div>
+    <div class="char-card" data-role="project">
+      <canvas id="c1"></canvas>
+      <div class="char-name">项目开发</div>
+    </div>
+    <div class="char-card" data-role="slacker">
+      <canvas id="c2"></canvas>
+      <div class="char-name">摸鱼时间</div>
+    </div>
+  </main>
+
+  <div id="dialog" class="dialog hidden">
+    <p id="dialog-text"></p>
+    <button id="dialog-launch" class="launch-btn">启动终端</button>
+    <div class="dialog-arrow"></div>
+  </div>
+
+  <div class="floor-line"></div>
+  <p class="hint">点击小人试试</p>
+</div>
+
+<script>
+// ======== 像素渲染引擎 ========
+const WID = 12, HGT = 16, SCALE = 10; // 12x16 格, 10x 放大 → 120x160px
+
+function drawSprite(canvas, data) {
+  canvas.width = WID;
+  canvas.height = HGT;
+  canvas.style.width = (WID * SCALE) + 'px';
+  canvas.style.height = (HGT * SCALE) + 'px';
+  const ctx = canvas.getContext('2d');
+  for (let y = 0; y < HGT; y++) {
+    for (let x = 0; x < WID; x++) {
+      const c = data[y * WID + x];
+      if (c === 0) continue;
+      ctx.fillStyle = '#' + c.toString(16).padStart(6, '0');
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
+function mkSprite(rows) {
+  const map = {
+    '0': 0,
+    's': 0xffcc99, // skin
+    'e': 0x333333, // eye (dark dot, no white!)
+    'x': 0xffaaaa, // blush
+    'm': 0xcc6666, // mouth
+    'b': 0x7eb8ff, // blue
+    'B': 0x5a8ec9, // dark blue
+    'r': 0xff6b6b, // red
+    'R': 0xd94f4f, // dark red
+    'y': 0xffd93d, // yellow
+    'Y': 0xe6b800, // dark yellow
+    'g': 0x6bcb77, // green
+    'G': 0x4a9e5a, // dark green
+    'k': 0x333333, // dark (headphones/glasses)
+    'w': 0xffffff, // white (only for accessories)
+  };
+  const result = [];
+  for (const row of rows) {
+    for (let i = 0; i < WID; i++) {
+      result.push(map[row[i]] !== undefined ? map[row[i]] : 0);
+    }
+  }
+  return result;
+}
+
+// ======== 三角色像素数据 (12x16) ========
+// chibi比例: 0-2帽子 3-4额头 5-6眼睛 7嘴腮红 8下巴 9-15身体
+// 眼睛=2px深色豆豆, 位置col 3-4和7-8, 间距2px
+
+// 蓝色专利 — 蓝帽子+安静学霸+蓝裙子
+const patent = mkSprite([
+  '0000bbbb0000', // r0 帽顶
+  '00bbbbbbbb00', // r1 帽子
+  '0bbbbbbbbbb0', // r2 帽檐
+  '0bbssssssbb0', // r3 额头
+  '0bssssssssb0', // r4 额头
+  '0sseesseess0', // r5 豆豆眼!!
+  '0sseesseess0', // r6
+  '0sssxmmxsss0', // r7 腮红(x)+微笑(mm)
+  '00ssssssss00', // r8 下巴
+  '00BBBBBBBB00', // r9 领口
+  '000BBssBB000', // r10 上身
+  '000BBssBB000', // r11
+  '000BBBBBB000', // r12
+  '00BBBBBBBB00', // r13 裙子
+  '00BBBBBBBB00', // r14
+  '000BB00BB000', // r15 脚
+]);
+
+// 红色项目 — 红帽子+耳机+专注+红衣
+const project = mkSprite([
+  '0000rrrr0000', // r0
+  '00rrrrrrrr00', // r1
+  '0rrrrrrrrrr0', // r2
+  '0rrssssssrr0', // r3 额头
+  '0rssssssssr0', // r4 额头
+  'ksseesseessk', // r5 豆豆眼+耳机(k)
+  'ksseesseessk', // r6
+  '0sssxmmxsss0', // r7
+  'k0RRRRRRRR0k', // r8 耳机线+红衣
+  'kk0RRssRR0kk', // r9
+  '0kkRRssRRk00', // r10
+  '00kRRRRRRk00', // r11
+  '000RRRRRR000', // r12
+  '00RRRRRRRR00', // r13
+  '00RRRRRRRR00', // r14
+  '000RR00RR000', // r15 脚
+]);
+
+// 黄色摸鱼 — 爆炸头+眯眼+宽松绿衣
+const slacker = mkSprite([
+  '00yyyyyyyy00', // r0 爆炸头
+  '0yyyyyyyyyy0', // r1
+  '0yyyyyyyyyy0', // r2
+  '0yyssssssyy0', // r3 额头
+  '0yssssssssy0', // r4 额头
+  '0sseesseess0', // r5 豆豆眼
+  '0sseesseess0', // r6
+  '0ysssxmxssy0', // r7 腮红+嘴
+  '00ssssssss00', // r8 下巴
+  '00gggggggg00', // r9 绿衣
+  '00gggssggg00', // r10
+  '00ggssssgg00', // r11
+  '0ggssggssgg0', // r12
+  '0gggggggggg0', // r13
+  '0gggggggggg0', // r14
+  '00ggg00ggg00', // r15 脚
+]);
+
+drawSprite(document.getElementById('c0'), patent);
+drawSprite(document.getElementById('c1'), project);
+drawSprite(document.getElementById('c2'), slacker);
+
+// ======== 对话交互 ========
+const dialogs = {
+  patent: {
+    color: '#7eb8ff',
+    lines: [
+      '来写专利吧～今天又有新想法要保护！',
+      '嗯...这个技术方案值得深入挖掘一下。',
+    ],
+  },
+  project: {
+    color: '#ff6b6b',
+    lines: [
+      '代码时间！bug 都交给我～',
+      '编译通过，测试全绿！今天状态不错。',
+    ],
+  },
+  slacker: {
+    color: '#ffd93d',
+    lines: [
+      '嘘...让我再摸五分钟...',
+      '人类，要一起来杯咖啡吗？☕',
+    ],
+  },
+};
+
+const dialog = document.getElementById('dialog');
+const dialogText = document.getElementById('dialog-text');
+let activeRole = null;
+
+function showDialog(role, cardEl) {
+  const data = dialogs[role];
+  dialogText.textContent = data.lines[Math.floor(Math.random() * data.lines.length)];
+  dialog.style.borderColor = data.color + '66';
+
+  // 重置启动按钮
+  launchBtn.textContent = '启动终端';
+  launchBtn.disabled = false;
+  launchBtn.style.borderColor = data.color + '66';
+  const cr = cardEl.getBoundingClientRect();
+  const ar = document.getElementById('app').getBoundingClientRect();
+  const dw = dialog.offsetWidth || 240;
+  let left = cr.left + cr.width / 2 - ar.left - dw / 2;
+  left = Math.max(-10, Math.min(left, ar.width - dw + 10));
+  dialog.style.left = left + 'px';
+  dialog.style.top = (cr.top - ar.top - 76) + 'px';
+  dialog.classList.remove('hidden');
+  requestAnimationFrame(() => dialog.classList.add('show'));
+  activeRole = role;
+}
+
+function hideDialog() {
+  dialog.classList.remove('show');
+  dialog.addEventListener('transitionend', function h() {
+    dialog.classList.add('hidden');
+    dialog.removeEventListener('transitionend', h);
+    activeRole = null;
+  });
+}
+
+document.querySelectorAll('.char-card').forEach(card => {
+  card.addEventListener('click', e => {
+    e.stopPropagation();
+    showDialog(card.dataset.role, card);
+  });
+});
+
+document.addEventListener('click', () => { if (activeRole) hideDialog(); });
+
+// ======== 终端启动 ========
+const launchBtn = document.getElementById('dialog-launch');
+const SERVER_URL = 'http://localhost:3456';
+
+launchBtn.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  if (!activeRole) return;
+
+  launchBtn.textContent = '启动中...';
+  launchBtn.disabled = true;
+
+  try {
+    const res = await fetch(`${SERVER_URL}/launch/${activeRole}`);
+    if (res.ok) {
+      launchBtn.textContent = '已启动 ✓';
+      setTimeout(() => { launchBtn.textContent = '启动终端'; launchBtn.disabled = false; }, 2500);
+    } else {
+      throw new Error('server error');
+    }
+  } catch (err) {
+    launchBtn.textContent = '请先运行 node server.js';
+    setTimeout(() => { launchBtn.textContent = '启动终端'; launchBtn.disabled = false; }, 2500);
+  }
+});
+
+// 名牌配色
+document.querySelectorAll('.char-card').forEach(card => {
+  card.querySelector('.char-name').style.color = dialogs[card.dataset.role].color;
+});
+</script>
+</body>
+</html>
